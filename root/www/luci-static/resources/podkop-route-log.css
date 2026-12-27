@@ -96,3 +96,13 @@
 .prl .prl-sources button[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:#153e39}
 .prl .prl-sources small{flex:1 1 270px;color:var(--muted);font-size:12px;margin:3px 4px}
 @container(max-width:375px){.prl .prl-sources button{font-size:11px;flex:auto;padding:7px 4px}}
+.prl .prl-dns-panel{display:grid;grid-template-columns:1fr auto;align-items:center;gap:7px 16px;padding:15px;background:var(--panel);border-radius:14px;border:1px solid var(--line);margin:0 0 15px}
+.prl .prl-dns-panel strong{font-weight:550;color:var(--fg)}
+.prl .prl-dns-panel span{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.prl .prl-dns-panel button{grid-area:1 / 2 / 3 / 3;background:#153e39;border-color:var(--accent);color:var(--accent);font-weight:550}
+.prl .prl-dns-panel .prl-dns-result{grid-column:1/-1;color:#ffca76}
+.prl .prl-dns-panel span:empty{display:none}
+@container(max-width:620px){
+.prl .prl-dns-panel{grid-template-columns:1fr;gap:10px}
+.prl .prl-dns-panel button{grid-area:auto;width:100%}
+}

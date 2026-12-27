@@ -1,6 +1,21 @@
 {
   "luci-app-podkop-route-log": {
-    "description": "Read local connection metadata and existing dnsmasq queries",
-    "read": { "ubus": { "podkop.route_log": [ "snapshot", "dns" ] } }
+    "description": "View Route Log and, with write access, toggle temporary DNS query logging",
+    "read": {
+      "ubus": {
+        "podkop.route_log": [
+          "snapshot",
+          "dns"
+        ]
+      }
+    },
+    "write": {
+      "ubus": {
+        "podkop.route_log": [
+          "dns_on",
+          "dns_off"
+        ]
+      }
+    }
   }
 }

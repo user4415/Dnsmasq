@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as td:
         v=subprocess.check_output([os.environ.get('UCODE','ucode'),str(d/'test.uc'),*a],env={**os.environ,'PATH':td+':'+os.environ['PATH']})
         assert b'test-only' not in v and b'hidden' not in v
         return json.loads(v)
-    assert run('list')=={'snapshot':{}, 'dns':{}}
+    assert run('list')=={'snapshot':{}, 'dns':{}, 'dns_on':{}, 'dns_off':{}}
     data=run('call','snapshot')
     print(data['api'], [(r['route'],r['ip']) for r in data['rows']])
     assert [r['route'] for r in data['rows']]==['vpn','direct','other','other','wan','other','wan']

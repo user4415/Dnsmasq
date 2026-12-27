@@ -5,6 +5,27 @@
 
 const snapshot = rpc.declare({object:'podkop.route_log', method:'snapshot', reject:true});
 const dns = rpc.declare({object:'podkop.route_log', method:'dns', reject:true});
+const startDNS = rpc.declare({object:'podkop.route_log',method:'dns_on',reject:true});
+const stopDNS = rpc.declare({object:'podkop.route_log',method:'dns_off',reject:true});
+const dnsStates={
+    off:'dnsmasq работает. Запись DNS-запросов в основной конфигурации выключена.',
+    temporary:'Запись запросов включена до перезагрузки роутера или ручного отключения.',
+    external:'Запись запросов уже настроена вне Route Log.',
+    stopped:'У службы dnsmasq нет запущенных экземпляров.',
+    disabled:'В dnsmasq выключена обработка DNS (порт 0).',
+    multiple:'Работают несколько экземпляров dnsmasq. Настройте запись для нужного экземпляра отдельно.',
+    custom:'Нестандартная конфигурация dnsmasq. Доступно чтение системного журнала.',
+    file:'dnsmasq пишет в отдельный журнал. Route Log читает только системный журнал OpenWrt.',
+    unavailable:'Не удалось определить состояние dnsmasq через procd.'
+};
+const dnsErrors={
+    busy:'Настройка уже выполняется. Обновите страницу через несколько секунд.',
+    file:'Не удалось изменить файл Route Log в памяти роутера.',
+    config:'dnsmasq отклонил конфигурацию. Перезапуск отменён.',
+    changed:'Состояние dnsmasq изменилось. Обновите данные.',
+    rollback:'Не удалось применить изменение. Выполнено восстановление прежней настройки.',
+    restart:'Не удалось подтвердить запуск dnsmasq. Проверьте службу и logread -e dnsmasq через SSH.'
+};
 const labels = {all:'Все', vpn:'VPN / прокси', direct:'Напрямую', wan:'WAN · NAT', other:'Не определён', blocked:'Блокировка'};
 const hints = {
     vpn:'Тип конечного выхода получен из Podkop. Передача данных не гарантирует, что сайт открылся.',
@@ -131,14 +152,14 @@ return view.extend({
         '<header><div class="prl-brand"><svg width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M10 28V18a9 9 0 0 1 9-9h9m-6-5 6 5-6 5M10 22h12a6 6 0 0 1 6 6v4m-5-5 5 5 5-5"/><circle cx="10" cy="31" r="3"/></svg><div><small>PODKOP  /  OPENWRT</small><strong>Route Log</strong></div></div>'+
         '<div class="prl-tools"><span class="prl-state">Подключение…</span><button class="prl-pause">Пауза</button><button class="prl-refresh" aria-label="Обновить сейчас" title="Обновить сейчас">↻</button></div></header>'+
         '<nav><button data-tab="now">Сейчас</button><button data-tab="log">История</button><button data-tab="dns">DNS</button></nav>'+
-        '<div class="prl-warning" role="status"></div><div class="prl-stats"></div><div class="prl-sources" hidden></div>'+
+        '<div class="prl-warning" role="status"></div><div class="prl-dns-panel" hidden></div><div class="prl-stats"></div><div class="prl-sources" hidden></div>'+
         '<div class="prl-filters"><input type="search" placeholder="Домен, IP, сервис или правило" aria-label="Поиск">'+
         '<select class="prl-client" aria-label="Устройство"></select><select class="prl-service" aria-label="Сервис"></select><select class="prl-net" aria-label="Протокол"><option value="">TCP и UDP</option><option value="tcp">TCP</option><option value="udp">UDP</option></select>'+
         '<button class="prl-clear">Сбросить</button></div>'+
         '<div class="prl-quick" aria-label="Быстрый выбор сервиса"></div><div class="prl-line"><span></span><div><button class="prl-forget">Очистить историю</button><button class="prl-export">Скачать CSV</button></div></div>'+
         '<div class="prl-table"></div><div class="prl-bottom"><button class="prl-more">Показать ещё 50</button></div><footer></footer>';
         const style = el('link');
-        style.rel='stylesheet'; style.href=L.resource('podkop-route-log.css')+'?v=1.2';
+        style.rel='stylesheet'; style.href=L.resource('podkop-route-log.css')+'?v=1.3';
         root.prepend(style);
         const $=s=>root.querySelector(s), tabs=Array.from(root.querySelectorAll('nav button'));
         root.querySelectorAll('button').forEach(b=>b.type='button');
@@ -147,6 +168,49 @@ return view.extend({
         const search=$('input'), client=$('.prl-client'), net=$('.prl-net'), table=$('.prl-table');
         let tab='now', route='all', origin='all', paused=false, busy=false, limit=50, detail='', current=[], events=[], filtered=[];
         let notes='', error='', last=0, dnsLast=0, failed=false;
+        const dnsPanel=$('.prl-dns-panel'), status=el('strong'), note=el('span'), toggle=el('button'), result=el('span','prl-dns-result');
+        toggle.type='button';
+        result.setAttribute('role','status');
+        dnsPanel.append(status,note,toggle,result);
+        let dnsInfo={}, dnsBusy=false, dnsResult='';
+        function drawDNS() {
+            dnsPanel.hidden=tab!=='dns' || !dnsLast;
+            if(dnsPanel.hidden) return;
+            const state=dnsInfo.state, active=state==='temporary';
+            status.textContent=dnsStates[state] || 'Системный журнал dnsmasq';
+            const messages=[];
+            if(dnsInfo.logOK===false) messages.push('Ошибка чтения logread. Проверьте службу logd.');
+            if(dnsInfo.rejected) messages.push('Не удалось разобрать часть строк DNS ('+dnsInfo.rejected+').');
+            if(active || state==='external') {
+                if(!events.length) messages.push('Откройте новый сайт или выполните на роутере nslookup example.org 127.0.0.1. Запросы через сторонний DoH могут обходить dnsmasq.');
+            } else if(state==='off' && events.length) messages.push('В журнале остались предыдущие запросы или запись включена дополнительным файлом.');
+            const canWrite=L.hasViewPermission && L.hasViewPermission()===true;
+            if((state==='off' || active) && !canWrite) messages.push('Для управления записью нужен доступ администратора LuCI.');
+            note.textContent=messages.join(' ');
+            result.textContent=dnsResult;
+            toggle.hidden=!canWrite || (!active && state!=='off');
+            toggle.disabled=dnsBusy;
+            toggle.textContent=dnsBusy?'Применение…':active?'Выключить запись':'Включить до перезагрузки';
+        }
+        toggle.onclick=async()=>{
+            if(dnsBusy || !L.hasViewPermission()) return;
+            if(busy) {dnsResult='Идёт обновление. Повторите через секунду.';drawDNS();return;}
+            const enable=dnsInfo.state==='off';
+            if(!enable && dnsInfo.state!=='temporary') return;
+            const question=enable
+                ? 'Записывать DNS-запросы до перезагрузки? Домены и IP устройств попадут в системный журнал и могут передаваться на настроенный сервер журналов. dnsmasq перезапустится, DNS кратковременно прервётся.'
+                : 'Выключить временную запись? dnsmasq перезапустится. Прежние записи останутся в системном журнале.';
+            if(!window.confirm(question)) return;
+            dnsBusy=true; dnsResult=''; drawDNS();
+            try {
+                const reply=await (enable?startDNS():stopDNS());
+                if(reply.ok) {
+                    dnsInfo.state=reply.state;
+                    dnsResult=enable?'Запись включена. Ожидаю новые запросы.':'Временная запись выключена.';
+                } else dnsResult=dnsErrors[reply.reason] || 'Не удалось изменить режим записи.';
+            } catch(e) {dnsResult='Не удалось подтвердить изменение. Проверьте права LuCI и службу dnsmasq.';}
+            finally {dnsBusy=false;drawDNS();await refresh(true);}
+        };
         const history=new Map();
         service.disabled=true;
         function resetPage() { limit=50; detail=''; }
@@ -157,6 +221,7 @@ return view.extend({
             $('.prl-state').textContent=(paused?'Пауза':failed?'Сбой':stamp?'Обновлено':'Загрузка…')+(stamp?' · '+clock(stamp):'');
             $('.prl-pause').textContent=paused?'Продолжить':'Пауза';
             $('.prl-warning').textContent=[error || (isDNS?'':notes),catalogWarning].filter(Boolean).join(' ');
+            drawDNS();
             $('.prl-forget').hidden=tab!=='log';
             $('.prl-stats').hidden=net.hidden=isDNS;
             const sources=$('.prl-sources');
@@ -278,12 +343,12 @@ return view.extend({
                     frag.append(box);
                 }
             }
-            if(!rows.length) frag.append(el('div','prl-empty',!stamp?(error?'Нет снимка данных':'Ожидание данных…'):source.length?'По этим фильтрам ничего не найдено':isDNS?'В системном журнале нет запросов dnsmasq. Запись DNS может быть выключена.':'Соединений пока нет. Откройте сайт на устройстве в сети.'));
+            if(!rows.length) frag.append(el('div','prl-empty',!stamp?(error?'Нет снимка данных':'Ожидание данных…'):source.length?'По этим фильтрам ничего не найдено':isDNS?'В прочитанной части журнала запросов dnsmasq нет.':'Соединений пока нет. Откройте сайт на устройстве в сети.'));
             table.replaceChildren(frag);
-            $('footer').textContent=isDNS?'Последние запросы dnsmasq из системного журнала. DNS-запрос не подтверждает соединение или его маршрут.':'Нажмите на строку, чтобы увидеть правило и цепочку. «Напрямую» включает решения Podkop и вероятный выход через WAN по NAT. Прочерк в трафике означает отсутствие данных. История хранит до 1 000 соединений в памяти вкладки. Опрос каждые 3 с, пока видна страница соединений.';
+            $('footer').textContent=isDNS?'До 250 запросов dnsmasq из последних 2 000 строк системного журнала. DNS-запрос не подтверждает соединение или его маршрут.':'Нажмите на строку, чтобы увидеть правило и цепочку. «Напрямую» включает решения Podkop и вероятный выход через WAN по NAT. Прочерк в трафике означает отсутствие данных. История хранит до 1 000 соединений в памяти вкладки. Опрос каждые 3 с, пока видна страница соединений.';
         }
         async function refresh(force) {
-            if(busy || (!force && (paused || document.hidden))) return;
+            if(dnsBusy || busy || (!force && (paused || document.hidden))) return;
             const mode=tab;
             busy=true;
             try {
@@ -291,7 +356,8 @@ return view.extend({
                 const now=Date.now();
                 if (mode==='dns') {
                     if(!Array.isArray(data.events)) throw Error();
-                    events=data.events; dnsLast=now;
+                    events=data.events; dnsInfo=data; dnsLast=now;
+                    if(events.length && data.state==='temporary') dnsResult='';
                 } else {
                     if(!Array.isArray(data.rows)) throw Error();
                     current=data.rows.map(r=>{

@@ -1,18 +1,18 @@
 #!/bin/sh
-# Route Log 1.2.0-r1 for OpenWrt 25.12 with apk and Podkop Experimental.
+# Route Log 1.3.0-r1 for OpenWrt 25.12 with apk and Podkop Experimental.
 set -eu
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 install_route_log() {
-    pkg='luci-app-podkop-route-log-1.2.0-r1.apk'
+    pkg='luci-app-podkop-route-log-1.3.0-r1.apk'
     url="https://raw.githubusercontent.com/user4415/Dnsmasq/main/packages/$pkg"
-    digest='60a75cb19b7ba0050b6e255793773d35c1edae3ee45a05d4e1f80271f2acc32a'
+    digest='5bda6edad43bc8146ffbc82639fe1254c173cb7037651b8fa9f6a52dd626b6a2'
     [ "$(id -u)" = 0 ] && [ -f /etc/openwrt_release ] || fail 'Выполните команду на OpenWrt от имени root.'
     for tool in apk ubus wget sha256sum mktemp ucode; do
         command -v "$tool" >/dev/null 2>&1 || fail "Не найдена команда $tool. Нужна OpenWrt с apk и LuCI."
     done
     [ -s /etc/config/podkop ] && [ -x /etc/init.d/podkop ] || fail 'Нужен настроенный Podkop.'
     [ -x /etc/init.d/rpcd ] && apk info -e luci-base >/dev/null 2>&1 || fail 'Требуются LuCI и rpcd.'
-    if apk info -e 'luci-app-podkop-route-log>=1.2.0-r1' >/dev/null 2>&1; then
+    if apk info -e 'luci-app-podkop-route-log>=1.3.0-r1' >/dev/null 2>&1; then
         printf '%s\n' 'Route Log уже установлен. Проверяю регистрацию в LuCI.'
     else
         dir=$(mktemp -d /tmp/route-log.XXXXXX) || fail 'Недостаточно места в /tmp.'
@@ -27,7 +27,7 @@ install_route_log() {
             fi
         done
         apk --no-network add --allow-untrusted "$dir/$pkg" || fail 'Не удалось установить пакет.'
-        apk info -e 'luci-app-podkop-route-log>=1.2.0-r1' >/dev/null 2>&1 || fail 'Не удалось подтвердить установку.'
+        apk info -e 'luci-app-podkop-route-log>=1.3.0-r1' >/dev/null 2>&1 || fail 'Не удалось подтвердить установку.'
     fi
     for file in /usr/share/luci/menu.d/luci-app-podkop-route-log.json \
                 /usr/share/rpcd/acl.d/luci-app-podkop-route-log.json \
@@ -40,7 +40,7 @@ install_route_log() {
     rm -f /tmp/luci-indexcache*
     # Staged UCI edits must not be committed or discarded. OpenWrt rpcd
     # handles reload via SIGHUP with session restore. Do not restart it.
-    if ! ubus list podkop.route_log 2>/dev/null | grep -qx 'podkop.route_log'; then
+    if ! ubus -v list podkop.route_log 2>/dev/null | grep -q 'dns_on'; then
         # Avoid interrupting LuCI's live apply/rollback confirmation window.
         if [ -d /var/run/rpcd/snapshot-files ] && ucode -e '
             import * as fs from "fs";
@@ -54,8 +54,8 @@ install_route_log() {
         /etc/init.d/rpcd reload || fail 'Пакет установлен, но rpcd reload завершился ошибкой. Проверьте logread -e rpcd.'
     fi
     for i in 1 2 3 4 5; do
-        if ubus list podkop.route_log | grep -qx 'podkop.route_log'; then
-            printf '%s\n' 'Готово. Откройте /cgi-bin/luci/admin/services/podkop-route-log в новой вкладке LuCI.'
+        if ubus -v list podkop.route_log 2>/dev/null | grep -q 'dns_on'; then
+            printf '%s\n' 'Готово. Откройте Route Log → DNS в новой вкладке LuCI. При необходимости нажмите «Включить до перезагрузки».'
             return 0
         fi
         sleep 1

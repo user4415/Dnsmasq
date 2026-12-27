@@ -19,8 +19,14 @@ const files='root/www/luci-static/resources/';
  {...base,id:'a'},{...base,id:'b',ip:'203.0.113.12',host:'gemini.google.com',route:'direct',out:'direct-out',kind:'Direct',chain:'direct-out'},
  {id:'c',name:'Desktop',src:'192.168.10.9',ip:'203.0.113.7',net:'udp',dp:443,via:'ct',out:'wan',route:'wan',down:4096,up:256},
  {id:'d',name:'TV',src:'192.168.10.10',ip:'203.0.113.9',net:'tcp',dp:443,via:'ct',out:'',route:'other'}]};
- const api={declare:({method})=>async()=>method==='dns'?{events:[{time:'12:00:00',rr:'AAAA',host:'web.whatsapp.com',src:base.src}]}:window.sample};
- const v=new Function('view','rpc','poll','L',code)({extend:x=>x},api,{add:f=>window.tick=f},{resource:path=>'/'+path});
+ window.actions=[];window.dnsState='off';window.writeOK=true;
+ const api={declare:({method})=>async()=>{
+   if(method==='dns')return {state:window.dnsState,logOK:true,events:window.dnsState==='temporary'?[{time:'12:00:00',rr:'AAAA',host:'web.whatsapp.com',src:base.src}]:[]};
+   if(method==='snapshot')return window.sample;
+   window.actions.push(method);window.dnsState=method==='dns_on'?'temporary':'off';
+   return {ok:true,state:window.dnsState};
+ }};
+ const v=new Function('view','rpc','poll','L',code)({extend:x=>x},api,{add:f=>window.tick=f},{resource:path=>'/'+path,hasViewPermission:()=>window.writeOK});
  document.querySelector('main').append(v.render());
  },fs.readFileSync(files+'view/podkop-route-log.js','utf8'));
  const click=s=>p.locator(s).first().click(), rows=()=>p.locator('.prl-row').count(), body=()=>p.locator('body').innerText();
@@ -66,9 +72,18 @@ const files='root/www/luci-static/resources/';
  await click('[data-tab=log]');assert.equal(await rows(),4);
  await click('.prl-card.direct');assert.equal(await rows(),2);await click('[data-origin=wan]');assert.equal(await rows(),1);await click('.prl-clear');
  await p.locator('.prl-service').selectOption('f:Google');assert.equal(await rows(),2);await click('.prl-clear');await click('.prl-forget');assert.equal(await rows(),0);
- await click('[data-tab=dns]');assert.equal(await rows(),1);assert.match(await body(),/web.whatsapp.com/);
+ await click('[data-tab=dns]');assert.equal(await rows(),0);
+ await p.waitForSelector('.prl-dns-panel button');assert.match(await body(),/Включить до перезагрузки/);
+ if(process.env.SHOTS)await p.screenshot({path:process.env.SHOTS+'/dns.png',fullPage:true});
+ p.once('dialog',d=>d.dismiss());await click('.prl-dns-panel button');
+ assert.deepEqual(await p.evaluate(()=>window.actions),[]);
+ p.once('dialog',d=>d.accept());await click('.prl-dns-panel button');
+ await p.waitForSelector('.prl-dns .prl-row');assert.equal(await rows(),1);assert.match(await body(),/web.whatsapp.com/);
  await p.locator('.prl-service').selectOption('f:Meta');assert.equal(await rows(),1);
  assert.equal(await p.locator('.prl-tag').textContent(),'WhatsApp');await click('.prl-clear');
+ p.once('dialog',d=>d.accept());await click('.prl-dns-panel button');
+ assert.deepEqual(await p.evaluate(()=>window.actions),['dns_on','dns_off']);
+ await p.evaluate(async()=>{window.writeOK=false;await tick()});assert.equal(await p.locator('.prl-dns-panel button').isVisible(),false);
  await p.evaluate(()=>{window.sample.api='401';window.sample.rows=[{id:'a',route:'other',src:'<img src=x>',host:'=cmd'}]});
  await click('[data-tab=now]');assert.match(await body(),/отклонил ключ/);assert.equal(await p.locator('img').count(),0);
  assert.deepEqual(errors,[]);

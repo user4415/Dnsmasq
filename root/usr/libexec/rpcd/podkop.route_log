@@ -3,10 +3,10 @@ import * as fs from 'fs';
 
 // rpcd executable plugin. No user-provided arguments, URLs or shell commands.
 if (ARGV[0] == 'list') {
-    print('{"snapshot":{},"dns":{}}');
+    print('{"snapshot":{},"dns":{},"dns_on":{},"dns_off":{}}');
     exit(0);
 }
-if (ARGV[0] != 'call' || (ARGV[1] != 'snapshot' && ARGV[1] != 'dns')) exit(1);
+if (ARGV[0] != 'call' || (ARGV[1] != 'snapshot' && ARGV[1] != 'dns' && ARGV[1] != 'dns_on' && ARGV[1] != 'dns_off')) exit(1);
 
 function readcmd(cmd, limit) {
     let p = fs.popen(cmd, 'r');
@@ -24,24 +24,127 @@ function clip(s, n) {
     while (n > 0 && (ord(s, n) & 192) == 128) n--;
     return substr(s, 0, n) + '…';
 }
+// Use only the active OpenWrt instance's default RAM include directory.
+// Never write UCI, even when Podkop has staged DNS settings in /tmp/.uci.
+const snippet = '# Route Log temporary DNS logging\nlog-queries=extra\n';
+function instance() {
+    let list=decode(readcmd("ubus call service list '{\"name\":\"dnsmasq\",\"verbose\":true}' 2>/dev/null",524288));
+    if (!list) return {state:'unavailable'};
+    let active=[];
+    for (let id, info in list.dnsmasq?.instances || {})
+        if (info.running) push(active,{id,info});
+    if (!length(active)) return {state:'stopped'};
+    if (length(active)>1) return {state:'multiple'};
+    let inst=active[0], args=inst.info.command || [];
+    let pos=index(args,'-C'), conf=pos>=0 ? args[pos+1] : '';
+    let id=inst.id;
+    if (conf) {
+        let cfg=match(conf, /^\/var\/etc\/dnsmasq\.conf\.([A-Za-z0-9_-]+)$/);
+        if (!cfg) return {state:'custom'};
+        id=cfg[1];
+    }
+    if (!match(id,/^[A-Za-z0-9_-]+$/)) return {state:'custom'};
+    conf='/var/etc/dnsmasq.conf.'+id;
+    let text=fs.readfile(conf,524288);
+    if (!text) return {state:'custom'};
+    let dir='/tmp/dnsmasq.'+id+'.d', path=dir+'/95-route-log.conf';
+    let hasDir=false, external=false, fileLog=false, disabled=false;
+    for (let line in split(text,'\n')) {
+        if (trim(line)=='conf-dir='+dir) hasDir=true;
+        let base=trim(line);
+        if (base=='conf-file=/etc/dnsmasq.conf' || base=='conf-file=/etc/dnsmasq.'+id+'.conf')
+            text+='\n'+(fs.readfile(substr(base,10),131072) || '');
+    }
+    for (let line in split(text,'\n')) {
+        let opt=trim(split(line,'#')[0]);
+        if (match(opt,/^log-queries([= ]|$)/)) external=true;
+        if (match(opt,/^log-facility\s*=\s*(\/|-)/)) fileLog=true;
+        if (match(opt,/^port\s*=\s*0$/)) disabled=true;
+    }
+    let st=fs.lstat(dir);
+    let supported=hasDir && st?.type=='directory' && st.uid==0 && !(st.mode & 18) && fs.realpath(dir)==dir;
+    let entry=supported ? fs.lstat(path) : null;
+    let owned=entry?.type=='file' && entry.uid==0 && fs.readfile(path,256)==snippet;
+    let state=owned ? 'temporary' : disabled ? 'disabled' : fileLog ? 'file' :
+        external ? 'external' : (!supported || entry) ? 'custom' : 'off';
+    return {state,conf,path,pid:inst.info.pid};
+}
+function writeSnippet(path) {
+    let f=fs.open(path,'wx',0644);
+    if (!f) return false;
+    let n=f.write(snippet);
+    f.close();
+    if (n==length(snippet) && fs.readfile(path,256)==snippet) return true;
+    fs.unlink(path);
+    return false;
+}
+function restartDNS() {
+    if (system('/etc/init.d/dnsmasq restart >/dev/null 2>&1',10000)!=0) return false;
+    for (let i=0;i<8;i++) {
+        sleep(350);
+        let x=instance();
+        if (x.conf && x.pid) return true;
+    }
+    return false;
+}
+function toggleDNS(enable) {
+    let before=instance();
+    if (before.state!=(enable?'off':'temporary')) return {ok:false,state:before.state,reason:'changed'};
+    if (enable ? !writeSnippet(before.path) : !fs.unlink(before.path))
+        return {ok:false,reason:'file'};
+    let valid=system(['/usr/sbin/dnsmasq','--test','-C',before.conf],5000)==0;
+    if (valid && restartDNS()) {
+        let after=instance();
+        if (after.conf==before.conf && (after.state=='temporary')==enable)
+            return {ok:true,state:after.state};
+    }
+    // Restore only the managed snippet and try to bring back the previous service.
+    if (enable) {
+        if (fs.readfile(before.path,256)==snippet) fs.unlink(before.path);
+    } else writeSnippet(before.path);
+    if (valid && !restartDNS()) return {ok:false,reason:'restart'};
+    return {ok:false,reason:valid?'rollback':'config'};
+}
+if (ARGV[1]=='dns_on' || ARGV[1]=='dns_off') {
+    // A concurrent request cannot switch the configuration during validation.
+    let lock=fs.open('/var/run/route-log-dns.lock','a',0600);
+    if (!lock || !lock.lock('xn')) {
+        print('{"ok":false,"reason":"busy"}');
+        exit(0);
+    }
+    print(sprintf('%J',toggleDNS(ARGV[1]=='dns_on')));
+    lock.close();
+    exit(0);
+}
 let names = {};
 for (let line in split(fs.readfile('/tmp/dhcp.leases', 131072) || '', '\n')) {
     let a = split(line, /\s+/);
     if (a[2] && a[3] && a[3] != '*') names[a[2]] = clip(a[3], 64);
 }
-if (ARGV[1] == 'dns') {
-    let events = [];
-    let lines = readcmd("logread -l 600 -e 'dnsmasq.*query' 2>/dev/null", 524288);
-    for (let line in split(lines, '\n')) {
-        let q = match(line, /(\d\d:\d\d:\d\d).*dnsmasq.*query\[([A-Za-z0-9_-]+)\]\s+(\S+)\s+from\s+([0-9a-fA-F.:]+)/);
-        if (!q) continue;
-        push(events, { time:q[1], rr:q[2], host:clip(q[3], 254), src:q[4], name:names[q[4]] || '' });
-        if (length(events) > 250) shift(events);
+if (ARGV[1]=='dns') {
+    let events=[], state=instance().state, rejected=0, lines=0;
+    let p=fs.popen("logread -l 2000 -e 'dnsmasq.*query' 2>/dev/null",'r');
+    let logOK=false;
+    if (p) {
+        let line;
+        while ((line=p.read('line'))) {
+            if (++lines>2000) break;
+            // Accept classic logs, log-queries=extra and protocol-prefixed queries.
+            let q=match(line,/dnsmasq(-[a-z]+)?(\[[0-9]+\])?:\s+.*query\[([A-Za-z0-9_+-]+)\]\s+(\S+)\s+from\s+([0-9a-fA-F.:]+)/);
+            if (!q) {
+                if (index(line,'query[')>=0) rejected++;
+                continue;
+            }
+            let t=match(line,/(\d\d:\d\d:\d\d)/);
+            let ip=q[5];
+            push(events,{time:t ? t[1] : '—',rr:q[3],host:clip(q[4],254),src:ip,name:names[ip] || ''});
+            if (length(events)>250) shift(events);
+        }
+        logOK=p.close()==0;
     }
-    print(sprintf('%J', {events}));
+    print(sprintf('%J',{events,state,logOK,rejected}));
     exit(0);
 }
-
 // The bearer key travels over a pipe only, never argv, the HTTP response or disk.
 function clash(endpoint) {
     let cmd = "uci -q get podkop.settings.yacd_secret_key | awk 'NR==1 && !/[[:cntrl:]]/ {print \"Authorization: Bearer \" $0}' | curl -q --noproxy '*' -s --max-time 1 --max-filesize 4194304 -H @- -w '\\n%{http_code}' http://127.0.0.1:9090/" + endpoint;
