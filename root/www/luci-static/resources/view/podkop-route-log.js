@@ -39,8 +39,83 @@ function exportRows(fields, data) {
     a.click();
     setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 }
+// Look up only the hostname actually reported for the connection or DNS query.
+// A route name, a shared IP or a list of possible rules is not service evidence.
+function serviceIndex(data) {
+    const rules=new Map(), families=new Map(Object.entries(data.families)), shared=new Set(data.shared);
+    for(const [service,words] of Object.entries(data.services)) {
+        for(const word of words.split(' ')) {
+            const old=rules.get(word);
+            rules.set(word,old ? old.concat(service) : [service]);
+        }
+    }
+    if(!rules.size) throw Error('Empty service index');
+    return {rules,families,shared};
+}
+function classify(host, index) {
+    const raw=String(host||'').trim().toLowerCase().replace(/\.$/,'');
+    if(!raw || raw.includes(':') || /^[0-9.]+$/.test(raw))
+        return {name:'Без домена',status:'ip'};
+    if(!index) return {name:'Нет справочника',status:'missing'};
+    if(!/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)+$/.test(raw) || raw.length>253)
+        return {name:'Неизвестный сервис',status:'unknown'};
+    let key='='+raw;
+    if(!index.rules.has(key)) {
+        key=raw;
+        while(!index.rules.has(key)) {
+            const dot=key.indexOf('.');
+            if(dot===-1) return {name:'Неизвестный сервис',status:'unknown'};
+            key=key.slice(dot+1);
+        }
+    }
+    const names=index.rules.get(key), name=names[0];
+    const matched=(key.startsWith('=')?'Точно · '+raw:'Домен · '+key);
+    if(names.length>1) return {name:'Несколько сервисов',status:'multiple',candidates:names.join(', '),matched};
+    return {name,matched,family:index.families.get(name)||'',status:index.shared.has(name)?'shared':'known'};
+}
+function serviceKeys(s) {
+    const keys=['s:'+s.name];
+    if(s.family) keys.push('f:'+s.family);
+    if(s.status==='shared') keys.push('shared');
+    return keys;
+}
+function serviceTitle(key) {
+    if(key==='shared') return 'Общая инфраструктура';
+    return (key.startsWith('f:')?'Все · ':'')+key.slice(2);
+}
+function serviceFilter(select, quick, rows, choose) {
+    const counts=new Map();
+    for(const r of rows) for(const k of serviceKeys(r.service)) counts.set(k,(counts.get(k)||0)+1);
+    const selected=select.value;
+    if(selected && !counts.has(selected)) counts.set(selected,0);
+    const options=[new Option('Все сервисы','')], list=[...counts.keys()].sort((a,b)=>a.localeCompare(b,'ru'));
+    for(const [prefix,label] of [['f:','Экосистемы'],['shared','Тип домена'],['s:','Сервисы']]) {
+        const group=el('optgroup');
+        group.label=label;
+        for(const k of list.filter(k=>k.startsWith(prefix))) group.append(new Option(serviceTitle(k)+' · '+counts.get(k),k));
+        if(group.children.length) options.push(group);
+    }
+    // Keep an open select usable while the next snapshot arrives.
+    if(document.activeElement!==select || !select.options.length) {
+        select.replaceChildren(...options);
+        select.value=selected;
+    }
+    const popular=list.filter(k=>k.startsWith('s:') && counts.get(k)>0)
+        .sort((a,b)=>counts.get(b)-counts.get(a)).slice(0,6);
+    if(selected && !popular.includes(selected)) popular.unshift(selected);
+    quick.replaceChildren(...popular.map(k=>{
+        const active=selected===k;
+        const b=el('button','',serviceTitle(k));
+        b.type='button';
+        b.setAttribute('aria-pressed',String(active));
+        b.append(el('span','',counts.get(k)+(active?' ×':'')));
+        b.onclick=()=>choose(active?'':k);
+        return b;
+    }));
+    return selected ? rows.filter(r=>serviceKeys(r.service).includes(selected)) : rows;
+}
 function matchRow(r, term) {
-    return [r.src,r.name,r.host,r.ip,r.out,r.rule,r.chain,r.net,r.rr,r.nat,r.sp,r.dp,r.kind].join(' ').toLowerCase().includes(term);
+    return [r.service.name,r.service.family,r.service.candidates,r.src,r.name,r.host,r.ip,r.out,r.rule,r.chain,r.net,r.rr,r.nat,r.sp,r.dp,r.kind].join(' ').toLowerCase().includes(term);
 }
 return view.extend({
     handleSaveApply:null,handleSave:null,handleReset:null,
@@ -52,20 +127,23 @@ return view.extend({
         '<div class="prl-tools"><span class="prl-state">Подключение…</span><button class="prl-pause">Пауза</button><button class="prl-refresh" aria-label="Обновить сейчас" title="Обновить сейчас">↻</button></div></header>'+
         '<nav><button data-tab="now">Сейчас</button><button data-tab="log">История</button><button data-tab="dns">DNS</button></nav>'+
         '<div class="prl-warning" role="status"></div><div class="prl-stats"></div>'+
-        '<div class="prl-filters"><input type="search" placeholder="Домен, IP, сервер или правило" aria-label="Поиск">'+
-        '<select class="prl-client" aria-label="Устройство"></select><select class="prl-net" aria-label="Протокол"><option value="">TCP и UDP</option><option value="tcp">TCP</option><option value="udp">UDP</option></select>'+
+        '<div class="prl-filters"><input type="search" placeholder="Домен, IP, сервис или правило" aria-label="Поиск">'+
+        '<select class="prl-client" aria-label="Устройство"></select><select class="prl-service" aria-label="Сервис"></select><select class="prl-net" aria-label="Протокол"><option value="">TCP и UDP</option><option value="tcp">TCP</option><option value="udp">UDP</option></select>'+
         '<button class="prl-clear">Сбросить</button></div>'+
-        '<div class="prl-line"><span></span><div><button class="prl-forget">Очистить историю</button><button class="prl-export">Скачать CSV</button></div></div>'+
+        '<div class="prl-quick" aria-label="Быстрый выбор сервиса"></div><div class="prl-line"><span></span><div><button class="prl-forget">Очистить историю</button><button class="prl-export">Скачать CSV</button></div></div>'+
         '<div class="prl-table"></div><div class="prl-bottom"><button class="prl-more">Показать ещё 50</button></div><footer></footer>';
         const style = el('link');
-        style.rel='stylesheet'; style.href=L.resource('podkop-route-log.css');
+        style.rel='stylesheet'; style.href=L.resource('podkop-route-log.css')+'?v=1.1';
         root.prepend(style);
         const $=s=>root.querySelector(s), tabs=Array.from(root.querySelectorAll('nav button'));
         root.querySelectorAll('button').forEach(b=>b.type='button');
+        const service=$('.prl-service'), quick=$('.prl-quick');
+        let index=null, catalogWarning='Загрузка справочника доменов…';
         const search=$('input'), client=$('.prl-client'), net=$('.prl-net'), table=$('.prl-table');
         let tab='now', route='all', paused=false, busy=false, limit=50, detail='', current=[], events=[], filtered=[];
         let notes='', error='', last=0, dnsLast=0, failed=false;
         const history=new Map();
+        service.disabled=true;
         function resetPage() { limit=50; detail=''; }
         function change() {resetPage(); draw();}
         function draw() {
@@ -73,7 +151,7 @@ return view.extend({
             tabs.forEach(b=>b.setAttribute('aria-pressed',String(tab===b.dataset.tab)));
             $('.prl-state').textContent=(paused?'Пауза':failed?'Сбой':stamp?'Обновлено':'Загрузка…')+(stamp?' · '+clock(stamp):'');
             $('.prl-pause').textContent=paused?'Продолжить':'Пауза';
-            $('.prl-warning').textContent=error || (isDNS?'':notes);
+            $('.prl-warning').textContent=[error || (isDNS?'':notes),catalogWarning].filter(Boolean).join(' ');
             $('.prl-forget').hidden=tab!=='log';
             $('.prl-stats').hidden=net.hidden=isDNS;
             const source=isDNS?events:tab==='log'?[...history.values()]:current;
@@ -83,10 +161,15 @@ return view.extend({
             const options=[new Option('Все устройства','')];
             for (const [ip,name] of [...clients].sort((a,b)=>a[0].localeCompare(b[0])))
                 options.push(new Option(name?name+' · '+ip:ip,ip));
-            client.replaceChildren(...options);
-            client.value=selected;
+            if(document.activeElement!==client || !client.options.length) {
+                client.replaceChildren(...options);
+                client.value=selected;
+            }
+            for(const r of source) r.service=classify(r.host,index);
             const term=search.value.toLowerCase().trim();
             let rows=source.filter(r=>(!selected || selected===r.src) && (isDNS || !net.value || net.value===r.net) && (!term || matchRow(r,term)));
+            rows=serviceFilter(service,quick,rows,key=>{service.value=key;change();});
+            quick.hidden=service.disabled || !quick.children.length;
             if (!isDNS) {
                 const cards=[];
                 for (const k of Object.keys(labels)) {
@@ -109,7 +192,7 @@ return view.extend({
             $('.prl-more').hidden=rows.length<=limit;
             const frag=document.createDocumentFragment();
             const head=el('div','prl-head');
-            for (const t of isDNS?['Время','Устройство','Домен','Запрос']:['Замечено','Устройство','Назначение','Маршрут','Трафик ↓ / ↑'])
+            for (const t of isDNS?['Время','Устройство','Сервис и домен','Запрос']:['Замечено','Устройство','Сервис и назначение','Маршрут','Трафик ↓ / ↑'])
                 head.append(el('span','',t));
             frag.append(head);
             table.classList.toggle('prl-dns',isDNS);
@@ -119,6 +202,12 @@ return view.extend({
                     const d=el('span',cls);
                     d.append(el('b','',title));
                     if(sub) d.append(el('small','',sub));
+                    if(cls==='prl-host') {
+                        const s=r.service;
+                        const badge=el('span','prl-tag '+s.status,s.name+(s.status==='shared'?' · общий':''));
+                        badge.title=[s.family,s.matched,s.candidates].filter(Boolean).join(' · ');
+                        d.prepend(badge);
+                    }
                     line.append(d);
                 }
                 cell(isDNS?r.time:clock(r.last),isDNS?'':String(r.net).toUpperCase()+' · '+r.dp,'prl-time');
@@ -145,6 +234,11 @@ return view.extend({
                         box.append(item);
                     }
                     field('Клиент',r.src+' · порт '+r.sp);
+                    field('Сервис',r.service.name);
+                    if(r.service.family!==r.service.name) field('Экосистема',r.service.family);
+                    field('Совпадение',r.service.matched);
+                    field('Варианты',r.service.candidates);
+                    if(r.service.status==='shared') field('Общий домен','Этим узлом могут пользоваться разные приложения.');
                     field('Домен',r.host);
                     field('IP назначения',r.ip||'Podkop не передал IP');
                     field('Источник',r.via==='ct'?'OpenWrt · conntrack':'Podkop · '+(r.kind||'тип не указан'));
@@ -197,15 +291,20 @@ return view.extend({
             }
         }
         tabs.forEach(b=>b.onclick=()=>{tab=b.dataset.tab;error='';failed=false;change();if(!paused || !(tab==='dns'?dnsLast:last))refresh(true);});
-        search.oninput=client.onchange=net.onchange=change;
-        $('.prl-clear').onclick=()=>{search.value=client.value=net.value='';route='all';change();};
+        search.oninput=client.onchange=service.onchange=net.onchange=change;
+        $('.prl-clear').onclick=()=>{search.value=client.value=service.value=net.value='';route='all';change();};
         $('.prl-pause').onclick=()=>{paused=!paused;draw();if(!paused)refresh(true);};
         $('.prl-refresh').onclick=()=>refresh(true);
         $('.prl-forget').onclick=()=>{history.clear();change();};
         $('.prl-more').onclick=()=>{limit+=50;draw();};
         $('.prl-export').onclick=()=>tab==='dns'?
-            exportRows(['Время','Клиент','Устройство','Домен','Тип'],filtered.map(r=>[r.time,r.src,r.name,r.host,r.rr])):
-            exportRows(['Замечено','Клиент','Порт клиента','Устройство','Домен','IP','Порт','Протокол','Маршрут','Выход','Цепочка','Правило','Источник','NAT','Принято','Отправлено'],filtered.map(r=>[new Date(r.last).toISOString(),r.src,r.sp,r.name,r.host,r.ip,r.dp,r.net,labels[r.route],r.out,r.chain,r.rule,r.via,r.nat,r.down,r.up]));
+            exportRows(['Время','Клиент','Устройство','Сервис','Экосистема','Совпадение','Другие варианты','Домен','Тип'],filtered.map(r=>[r.time,r.src,r.name,r.service.name,r.service.family,r.service.matched,r.service.candidates,r.host,r.rr])):
+            exportRows(['Замечено','Клиент','Порт клиента','Устройство','Сервис','Экосистема','Совпадение','Другие варианты','Домен','IP','Порт','Протокол','Маршрут','Выход','Цепочка','Правило','Источник','NAT','Принято','Отправлено'],filtered.map(r=>[new Date(r.last).toISOString(),r.src,r.sp,r.name,r.service.name,r.service.family,r.service.matched,r.service.candidates,r.host,r.ip,r.dp,r.net,labels[r.route],r.out,r.chain,r.rule,r.via,r.nat,r.down,r.up]));
+        fetch(L.resource('route-log-services-v1.json'),{mode:'same-origin'})
+            .then(r=>{if(!r.ok) throw Error(); return r.json();})
+            .then(data=>{index=serviceIndex(data); catalogWarning='';})
+            .catch(()=>{catalogWarning='Справочник не загрузился. Обновите страницу. Маршруты доступны.';})
+            .finally(()=>{service.disabled=false;service.value='';draw();});
         draw(); refresh(true);
         poll.add(()=>refresh(false),3);
         return root;

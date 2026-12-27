@@ -67,3 +67,26 @@
 .prl .prl-filters input,.prl select{font-size:16px}
 }
 @media(max-width:640px){.prl{padding:12px;border-radius:14px}}
+.prl .prl-filters{grid-template-columns:1.55fr 1.1fr 1.15fr 138px auto}
+.prl .prl-filters select{overflow:hidden;text-overflow:ellipsis}
+.prl .prl-filters .prl-service{border-color:#3e716b;color:#b1f8e6}
+.prl .prl-quick{display:flex;align-items:center;gap:7px;overflow-x:auto;padding:11px 0 3px;scrollbar-width:thin;scrollbar-color:#466278 transparent}
+.prl .prl-quick button{display:inline-flex;align-items:center;gap:8px;flex-shrink:0;border-radius:20px;white-space:nowrap;font-size:12px;padding:6px 11px;background:transparent}
+.prl .prl-quick button span{font-variant-numeric:tabular-nums;color:var(--muted)}
+.prl .prl-quick button[aria-pressed=true]{background:#153e39;border-color:var(--accent);color:var(--accent)}
+.prl .prl-quick button[aria-pressed=true] span{color:inherit}
+.prl .prl-host .prl-tag{display:block;color:var(--accent);font-weight:650;font-size:12px;line-height:1.4;margin-bottom:3px;overflow-wrap:anywhere}
+.prl .prl-host .prl-tag.shared,.prl .prl-host .prl-tag.multiple{color:#ffca76}
+.prl .prl-host .prl-tag.ip,.prl .prl-host .prl-tag.unknown,.prl .prl-host .prl-tag.missing{color:var(--muted);font-weight:400}
+@container(max-width:850px){
+.prl .prl-filters{grid-template-columns:1fr 1fr 1fr auto}
+.prl .prl-filters input{grid-column:span 4}
+}
+@container(max-width:620px){
+.prl .prl-filters{grid-template-columns:1fr 1fr}
+.prl .prl-filters input,.prl .prl-client,.prl .prl-service{grid-column:span 2}
+.prl .prl-filters .prl-service{grid-row:2}
+.prl .prl-row .prl-host b{color:var(--fg)}
+.prl .prl-filters .prl-clear{grid-column:2}
+.prl .prl-quick button{padding:7px 12px}
+}

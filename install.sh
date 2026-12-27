@@ -1,18 +1,18 @@
 #!/bin/sh
-# Route Log 1.0.0-r1 for OpenWrt 25.12 with apk and Podkop Experimental.
+# Route Log 1.1.0-r1 for OpenWrt 25.12 with apk and Podkop Experimental.
 set -eu
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 install_route_log() {
-    pkg='luci-app-podkop-route-log-1.0.0-r1.apk'
+    pkg='luci-app-podkop-route-log-1.1.0-r1.apk'
     url="https://raw.githubusercontent.com/user4415/Dnsmasq/main/packages/$pkg"
-    digest='0fa6d12e5e365b99274f3f7e250d87403ccfedf7b76c3de213c7c22223cc4cc8'
+    digest='482eeee45b3208e4f6236fe84d018e384123d8933ebb466d5068629f118a2099'
     [ "$(id -u)" = 0 ] && [ -f /etc/openwrt_release ] || fail 'Выполните команду на OpenWrt от имени root.'
     for tool in apk ubus wget sha256sum mktemp ucode; do
         command -v "$tool" >/dev/null 2>&1 || fail "Не найдена команда $tool. Нужна OpenWrt с apk и LuCI."
     done
     [ -s /etc/config/podkop ] && [ -x /etc/init.d/podkop ] || fail 'Нужен настроенный Podkop.'
     [ -x /etc/init.d/rpcd ] && apk info -e luci-base >/dev/null 2>&1 || fail 'Требуются LuCI и rpcd.'
-    if apk info -e 'luci-app-podkop-route-log>=1.0.0-r1' >/dev/null 2>&1; then
+    if apk info -e 'luci-app-podkop-route-log>=1.1.0-r1' >/dev/null 2>&1; then
         printf '%s\n' 'Route Log уже установлен. Проверяю регистрацию в LuCI.'
     else
         dir=$(mktemp -d /tmp/route-log.XXXXXX) || fail 'Недостаточно места в /tmp.'
@@ -27,11 +27,12 @@ install_route_log() {
             fi
         done
         apk --no-network add --allow-untrusted "$dir/$pkg" || fail 'Не удалось установить пакет.'
-        apk info -e 'luci-app-podkop-route-log>=1.0.0-r1' >/dev/null 2>&1 || fail 'Не удалось подтвердить установку.'
+        apk info -e 'luci-app-podkop-route-log>=1.1.0-r1' >/dev/null 2>&1 || fail 'Не удалось подтвердить установку.'
     fi
     for file in /usr/share/luci/menu.d/luci-app-podkop-route-log.json \
                 /usr/share/rpcd/acl.d/luci-app-podkop-route-log.json \
                 /www/luci-static/resources/view/podkop-route-log.js \
+                /www/luci-static/resources/route-log-services-v1.json \
                 /www/luci-static/resources/podkop-route-log.css; do
         [ -s "$file" ] || fail "Установка неполная. Отсутствует $file"
     done
