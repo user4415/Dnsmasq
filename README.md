@@ -6,13 +6,15 @@
 
 ## Установка
 
-Потребуются OpenWrt 25.12 с apk, LuCI, настроенный Podkop и SSH от root. Примените или отмените оставшиеся изменения в LuCI. Проверьте [установщик](install.sh). Запустите команду на роутере.
+Потребуются OpenWrt 25.12 с apk, LuCI, настроенный Podkop и SSH от root. Отложенные изменения UCI можно оставить. Если LuCI прямо сейчас применяет настройки, дождитесь окончания операции. Проверьте [установщик](install.sh). Запустите команду на роутере.
 
 ```sh
 wget -O /tmp/route-log.sh https://raw.githubusercontent.com/user4415/Dnsmasq/main/install.sh && sh /tmp/route-log.sh
 ```
 
-Установщик проверяет SHA-256 локального неподписанного APK, при необходимости устанавливает curl и ucode-mod-fs из настроенных репозиториев и перезапускает rpcd. После этого может потребоваться снова войти в LuCI. Откройте **Службы → Route Log** и обновите страницу. Подключать YACD со стороны LAN или WAN не нужно.
+Установщик проверяет SHA-256 локального неподписанного APK, при необходимости устанавливает curl и ucode-mod-fs из настроенных репозиториев и проверяет наличие файлов меню и модуля. При необходимости он выполняет `rpcd reload` без применения или отмены изменений UCI. Повторный запуск проверяет регистрацию уже установленного пакета.
+
+Откройте **Services → Route Log** в новой вкладке. Прямой путь на роутере — `/cgi-bin/luci/admin/services/podkop-route-log`. Если старая вкладка показывает прежнее меню, откройте новую приватную вкладку и войдите в LuCI. Подключать YACD со стороны LAN или WAN не нужно.
 
 ## Как проверить отдельное устройство
 
@@ -50,7 +52,7 @@ ubus call podkop.route_log snapshot | jsonfilter -e '@.api' -e '@.ct' -e '@.wan'
 ## Удаление
 
 ```sh
-apk del luci-app-podkop-route-log && rm -f /tmp/luci-indexcache* && /etc/init.d/rpcd restart
+apk del luci-app-podkop-route-log && rm -f /tmp/luci-indexcache* && /etc/init.d/rpcd reload
 ```
 
 ## Разработка
