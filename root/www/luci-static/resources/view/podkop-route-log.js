@@ -13,6 +13,11 @@ const hints = {
     other:'Недостаточно данных для определения маршрута. Имя сервера и DNS сами по себе маршрут не подтверждают.',
     blocked:'Podkop указал блокирующий выход.'
 };
+// The top-level direct filter is inclusive. Keep row-level evidence and
+// exports distinct: NAT alone cannot confirm the route beyond the WAN.
+function routeGroup(r) {
+    return r.route==='wan' ? 'direct' : r.route;
+}
 function el(tag, cls, text) {
     const node = document.createElement(tag);
     if (cls) node.className = cls;
@@ -126,21 +131,21 @@ return view.extend({
         '<header><div class="prl-brand"><svg width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M10 28V18a9 9 0 0 1 9-9h9m-6-5 6 5-6 5M10 22h12a6 6 0 0 1 6 6v4m-5-5 5 5 5-5"/><circle cx="10" cy="31" r="3"/></svg><div><small>PODKOP  /  OPENWRT</small><strong>Route Log</strong></div></div>'+
         '<div class="prl-tools"><span class="prl-state">Подключение…</span><button class="prl-pause">Пауза</button><button class="prl-refresh" aria-label="Обновить сейчас" title="Обновить сейчас">↻</button></div></header>'+
         '<nav><button data-tab="now">Сейчас</button><button data-tab="log">История</button><button data-tab="dns">DNS</button></nav>'+
-        '<div class="prl-warning" role="status"></div><div class="prl-stats"></div>'+
+        '<div class="prl-warning" role="status"></div><div class="prl-stats"></div><div class="prl-sources" hidden></div>'+
         '<div class="prl-filters"><input type="search" placeholder="Домен, IP, сервис или правило" aria-label="Поиск">'+
         '<select class="prl-client" aria-label="Устройство"></select><select class="prl-service" aria-label="Сервис"></select><select class="prl-net" aria-label="Протокол"><option value="">TCP и UDP</option><option value="tcp">TCP</option><option value="udp">UDP</option></select>'+
         '<button class="prl-clear">Сбросить</button></div>'+
         '<div class="prl-quick" aria-label="Быстрый выбор сервиса"></div><div class="prl-line"><span></span><div><button class="prl-forget">Очистить историю</button><button class="prl-export">Скачать CSV</button></div></div>'+
         '<div class="prl-table"></div><div class="prl-bottom"><button class="prl-more">Показать ещё 50</button></div><footer></footer>';
         const style = el('link');
-        style.rel='stylesheet'; style.href=L.resource('podkop-route-log.css')+'?v=1.1';
+        style.rel='stylesheet'; style.href=L.resource('podkop-route-log.css')+'?v=1.2';
         root.prepend(style);
         const $=s=>root.querySelector(s), tabs=Array.from(root.querySelectorAll('nav button'));
         root.querySelectorAll('button').forEach(b=>b.type='button');
         const service=$('.prl-service'), quick=$('.prl-quick');
         let index=null, catalogWarning='Загрузка справочника доменов…';
         const search=$('input'), client=$('.prl-client'), net=$('.prl-net'), table=$('.prl-table');
-        let tab='now', route='all', paused=false, busy=false, limit=50, detail='', current=[], events=[], filtered=[];
+        let tab='now', route='all', origin='all', paused=false, busy=false, limit=50, detail='', current=[], events=[], filtered=[];
         let notes='', error='', last=0, dnsLast=0, failed=false;
         const history=new Map();
         service.disabled=true;
@@ -154,6 +159,8 @@ return view.extend({
             $('.prl-warning').textContent=[error || (isDNS?'':notes),catalogWarning].filter(Boolean).join(' ');
             $('.prl-forget').hidden=tab!=='log';
             $('.prl-stats').hidden=net.hidden=isDNS;
+            const sources=$('.prl-sources');
+            sources.hidden=isDNS || route!=='direct';
             const source=isDNS?events:tab==='log'?[...history.values()]:current;
             const clients=new Map(source.map(r=>[r.src,r.name]));
             const selected=client.value;
@@ -172,23 +179,42 @@ return view.extend({
             quick.hidden=service.disabled || !quick.children.length;
             if (!isDNS) {
                 const cards=[];
-                for (const k of Object.keys(labels)) {
-                    const count=k==='all'?rows.length:rows.filter(r=>r.route===k).length;
+                const viaPodkop=rows.filter(r=>r.route==='direct').length;
+                const viaWAN=rows.filter(r=>r.route==='wan').length;
+                for (const k of ['all','vpn','direct','other','blocked']) {
+                    const count=k==='all'?rows.length:rows.filter(r=>routeGroup(r)===k).length;
                     if (k==='blocked' && !count && route!==k) continue;
                     const b=el('button','prl-card '+k);
                     b.type='button'; b.title=hints[k] || 'Все наблюдаемые соединения';
                     b.setAttribute('aria-pressed',String(k===route));
                     b.append(el('span','',labels[k]),el('strong','',count));
-                    b.onclick=()=>{route=route===k?'all':k;change();};
+                    if(k==='direct') {
+                        b.title='Решения Podkop и вероятный прямой выход через WAN. Нажмите для разбивки.';
+                        b.append(el('small','', 'Podkop '+viaPodkop+' · WAN '+viaWAN));
+                    }
+                    b.onclick=()=>{route=route===k?'all':k;origin='all';change();};
                     cards.push(b);
                 }
                 $('.prl-stats').replaceChildren(...cards);
-                if (route!=='all') rows=rows.filter(r=>r.route===route);
+                if (route!=='all') rows=rows.filter(r=>routeGroup(r)===route);
+                if (route==='direct') {
+                    const buttons=[];
+                    for (const [k,title,n] of [['all','Вместе',rows.length],['direct','Podkop',viaPodkop],['wan','WAN · NAT',viaWAN]]) {
+                        const b=el('button','',title+' '+n);
+                        b.type='button';
+                        b.dataset.origin=k;
+                        b.setAttribute('aria-pressed',String(origin===k));
+                        b.onclick=()=>{origin=k;change();};
+                        buttons.push(b);
+                    }
+                    sources.replaceChildren(...buttons,el('small','','Podkop — прямой выход по правилу. WAN · NAT — вероятный выход через провайдера.'));
+                    if(origin!=='all') rows=rows.filter(r=>r.route===origin);
+                }
                 rows.sort((a,b)=>b.first-a.first || String(a.id).localeCompare(String(b.id)));
             } else rows.reverse();
             filtered=rows;
             $('.prl-export').disabled=!rows.length;
-            $('.prl-line span').textContent='Показано '+Math.min(rows.length,limit)+' из '+rows.length;
+            $('.prl-line span').textContent=(isDNS?'Запросы DNS':'Соединения')+' · '+Math.min(rows.length,limit)+' из '+rows.length;
             $('.prl-more').hidden=rows.length<=limit;
             const frag=document.createDocumentFragment();
             const head=el('div','prl-head');
@@ -243,6 +269,8 @@ return view.extend({
                     field('IP назначения',r.ip||'Podkop не передал IP');
                     field('Источник',r.via==='ct'?'OpenWrt · conntrack':'Podkop · '+(r.kind||'тип не указан'));
                     field('Адрес NAT',r.nat);
+                    if(r.via==='ct' && (r.up==null || r.down==null))
+                        field('Трафик','Прочерк означает, что для этого направления в conntrack нет счётчика байтов.');
                     field('Цепочка',r.chain);
                     field('Правило',r.rule);
                     field('Замечено',clock(r.first)+' – '+clock(r.last));
@@ -252,7 +280,7 @@ return view.extend({
             }
             if(!rows.length) frag.append(el('div','prl-empty',!stamp?(error?'Нет снимка данных':'Ожидание данных…'):source.length?'По этим фильтрам ничего не найдено':isDNS?'В системном журнале нет запросов dnsmasq. Запись DNS может быть выключена.':'Соединений пока нет. Откройте сайт на устройстве в сети.'));
             table.replaceChildren(frag);
-            $('footer').textContent=isDNS?'Последние запросы dnsmasq из системного журнала. DNS-запрос не подтверждает соединение или его маршрут.':'Нажмите на строку, чтобы увидеть правило и цепочку. «Напрямую» — решение Podkop. WAN · NAT — вероятный выход через провайдера. История хранит до 1 000 соединений в памяти вкладки. Опрос каждые 3 с, пока видна страница соединений.';
+            $('footer').textContent=isDNS?'Последние запросы dnsmasq из системного журнала. DNS-запрос не подтверждает соединение или его маршрут.':'Нажмите на строку, чтобы увидеть правило и цепочку. «Напрямую» включает решения Podkop и вероятный выход через WAN по NAT. Прочерк в трафике означает отсутствие данных. История хранит до 1 000 соединений в памяти вкладки. Опрос каждые 3 с, пока видна страница соединений.';
         }
         async function refresh(force) {
             if(busy || (!force && (paused || document.hidden))) return;
@@ -292,7 +320,7 @@ return view.extend({
         }
         tabs.forEach(b=>b.onclick=()=>{tab=b.dataset.tab;error='';failed=false;change();if(!paused || !(tab==='dns'?dnsLast:last))refresh(true);});
         search.oninput=client.onchange=service.onchange=net.onchange=change;
-        $('.prl-clear').onclick=()=>{search.value=client.value=service.value=net.value='';route='all';change();};
+        $('.prl-clear').onclick=()=>{search.value=client.value=service.value=net.value='';route='all';origin='all';change();};
         $('.prl-pause').onclick=()=>{paused=!paused;draw();if(!paused)refresh(true);};
         $('.prl-refresh').onclick=()=>refresh(true);
         $('.prl-forget').onclick=()=>{history.clear();change();};

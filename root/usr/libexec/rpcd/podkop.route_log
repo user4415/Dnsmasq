@@ -85,7 +85,7 @@ for (let c in ok ? api.data.connections : []) {
     if (!add({ id:clip(c.id,64) || k+'|'+ip+'|'+host, src, sp, dp, net, host:clip(host,254), ip,
         name:names[src] || '', via:'podkop', route, kind:clip(kind,48), out:clip(tag,100),
         chain:clip(join(' → ',reverse(slice(tags))),320), rule:clip(c.rule,460),
-        up:c.upload || 0, down:c.download || 0, start:c.start || '' })) break;
+        up:c.upload ?? null, down:c.download ?? null, start:c.start || '' })) break;
 }
 let wan = {}, self = {};
 let dump = decode(readcmd('ubus call network.interface dump 2>/dev/null', 1048576));
@@ -117,8 +117,14 @@ if (f) {
         let k = key(net,src,sp,dp);
         if (seen[k]?.[ip] || seen[k]?.['?']) continue;
         let out = wan[reply] || '';
+        // The first tuple describes the client's upload, the reply its download.
+        // Counters can be absent, for example on flows created without accounting.
+        let splitAt = rindex(line, 'src=');
+        let sent = match(substr(line,0,splitAt), / bytes=([0-9]+)/);
+        let received = match(substr(line,splitAt), / bytes=([0-9]+)/);
         add({ id:'ct|'+k+'|'+ip, src, sp, dp, net, ip, name:names[src] || '',
-            via:'ct', route:out ? 'wan' : 'other', out, nat:reply != src ? reply : '' });
+            via:'ct', up:sent ? int(sent[1]) : null, down:received ? int(received[1]) : null,
+            route:out ? 'wan' : 'other', out, nat:reply != src ? reply : '' });
     }
     if (f.close() && !proc && !limited) ct = false;
 }

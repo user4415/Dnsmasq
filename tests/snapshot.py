@@ -34,9 +34,9 @@ with tempfile.TemporaryDirectory() as td:
     (d/'leases').write_text('0 ab:01:02:03:04:05 192.168.10.8 Phone *\n')
     def flow(i,ip,reply='192.168.0.7'):
         return f'ipv4     2 tcp      6 22 ESTABLISHED src=192.168.10.8 dst={ip} sport={3000+i} dport=443 packets=8 bytes=309 src={ip} dst={reply} sport=443 dport=998 [ASSURED] mark=0 use=2\n'
-    (d/'ct').write_text(flow(2,'203.0.113.12')+flow(9,'203.0.113.19')+flow(10,'198.18.6.1')+
+    (d/'ct').write_text(flow(2,'203.0.113.12')+flow(9,'203.0.113.19').replace('[ASSURED]','packets=19 bytes=4825546752 [ASSURED]')+flow(10,'198.18.6.1')+
         flow(11,'203.0.113.29','192.168.10.8')+flow(12,'192.168.10.10')+flow(13,'203.0.113.13').replace('ESTABLISHED','TIME_WAIT')+
-        flow(14,'203.0.113.14').replace('tcp      6 22 ESTABLISHED','udp      17 20'))
+        flow(14,'203.0.113.14').replace('packets=8 bytes=309 ','').replace('tcp      6 22 ESTABLISHED','udp      17 20'))
     (d/'test.uc').write_text(src.replace('127.0.0.1:9090','127.0.0.1:'+str(srv.server_port)).replace('/proc/net/nf_conntrack',td+'/ct').replace('/tmp/dhcp.leases',td+'/leases'))
     def run(*a):
         v=subprocess.check_output([os.environ.get('UCODE','ucode'),str(d/'test.uc'),*a],env={**os.environ,'PATH':td+':'+os.environ['PATH']})
@@ -48,6 +48,9 @@ with tempfile.TemporaryDirectory() as td:
     assert [r['route'] for r in data['rows']]==['vpn','direct','other','other','wan','other','wan']
     assert data['rows'][0]['chain']=='Media → Node 🇸🇬' and data['rows'][0]['name']=='Phone'
     assert data['rows'][3]['host']=='example.net' and data['rows'][3]['ip']==''
+    assert data['rows'][4]['up']==309 and data['rows'][4]['down']==4825546752
+    assert data['rows'][5]['up']==309 and data['rows'][5]['down'] is None
+    assert data['rows'][6]['up'] is None and data['rows'][6]['down'] is None
     assert data['ct'] and data['wan'] and not data['limited']
     assert run('call','dns')['events']==[dict(time='15:10:54',rr='AAAA',host='example.net',src='192.168.10.8',name='Phone')]
     assert calls==['/connections','/proxies']
